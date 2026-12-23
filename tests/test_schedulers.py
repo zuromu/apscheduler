@@ -811,6 +811,20 @@ Jobstore other:
             "timezone='Europe/Berlin')>"
         )
 
+    def test_import_jobs_wakes_up_running_scheduler(self, scheduler):
+        scheduler.start(paused=True)
+        scheduler.add_job(print, "date", run_date="2099-01-01 00:00:00+00:00")
+        buffer = StringIO()
+        scheduler.export_jobs(buffer)
+
+        new_scheduler = DummyScheduler()
+        new_scheduler.start(paused=True)
+        new_scheduler.resume()
+        new_scheduler.wakeup.reset_mock()
+        buffer.seek(0)
+        new_scheduler.import_jobs(buffer)
+        new_scheduler.wakeup.assert_called_once_with()
+
     def test_export_jobs_scheduler_not_started(self, scheduler):
         with pytest.raises(
             RuntimeError,
