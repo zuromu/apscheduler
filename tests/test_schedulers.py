@@ -7,7 +7,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 from queue import Queue
-from threading import Thread
+from threading import Event, Thread
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1504,3 +1504,67 @@ class TestQtScheduler(SchedulerImplementationTestBase):
         while queue.empty():
             QCoreApplication.processEvents()
         return queue.get_nowait()
+
+    def test_single_timer_chain(self, coreapp):
+        from PySide6.QtCore import QCoreApplication, QTimer
+
+        qt = pytest.importorskip("apscheduler.schedulers.qt")
+        app = QCoreApplication.instance()
+
+        class CountingScheduler(qt.QtScheduler):
+            calls = 0
+
+            def _start_timer(self, wait_seconds):
+                super()._start_timer(0.02 if wait_seconds else wait_seconds)
+
+            def _process_jobs(self):
+                self.calls += 1
+                super()._process_jobs()
+
+        def run(milliseconds):
+            QTimer.singleShot(milliseconds, app.quit)
+            app.exec()
+
+        scheduler = CountingScheduler()
+        scheduler.start()
+        try:
+            run(50)
+            for _ in range(50):
+                scheduler.add_job(lambda: None, "interval", hours=1)
+            run(50)
+            scheduler.calls = 0
+            run(200)
+            assert scheduler.calls < 25
+        finally:
+            scheduler.shutdown()
+
+    def test_wakeup_from_other_thread(self, coreapp):
+        from PySide6.QtCore import QCoreApplication, QTimer
+
+        qt = pytest.importorskip("apscheduler.schedulers.qt")
+        app = QCoreApplication.instance()
+
+        def run(milliseconds):
+            QTimer.singleShot(milliseconds, app.quit)
+            app.exec()
+
+        scheduler = qt.QtScheduler()
+        scheduler.start()
+        try:
+            run(50)
+            done = Event()
+
+            def add_job():
+                scheduler.add_job(
+                    done.set,
+                    "date",
+                    run_date=datetime.now() + timedelta(milliseconds=50),
+                )
+
+            thread = Thread(target=add_job)
+            thread.start()
+            thread.join()
+            run(300)
+            assert done.is_set()
+        finally:
+            scheduler.shutdown()
